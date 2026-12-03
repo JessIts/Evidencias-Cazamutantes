@@ -1,0 +1,96 @@
+# CI completo de la partida transporte-escolar · Rutas (FastAPI)
+# Backend (pytest + cobertura ≥ 80 con PostgreSQL real), front (Vitest + cobertura ≥ 80) y E2E (Playwright).
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+
+    # La misma BD de compose.yaml: usuario/contraseña reto, base rutas, puerto 5584
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: reto
+          POSTGRES_PASSWORD: reto
+          POSTGRES_DB: rutas
+        ports:
+          - "5584:5432"
+        options: >-
+          --health-cmd "pg_isready -U reto -d rutas"
+          --health-interval 2s
+          --health-retries 15
+
+    env:
+      DATABASE_URL: postgresql+psycopg://reto:reto@localhost:5584/rutas
+      API_PORT: "8184"
+      FRONT_PORT: "4284"
+
+    steps:
+      # 1. Checkout
+      - uses: actions/checkout@v7.0.1
+
+      # 2. pnpm, Node y uv
+      - uses: pnpm/action-setup@v6.1.0
+        with:
+          package_json_file: front/package.json
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: |
+            front/pnpm-lock.yaml
+            e2e/pnpm-lock.yaml
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: api/uv.lock
+
+      # 3. Tests del backend (unitarios, contrato, dobles e integración con la BD); fail_under = 80
+      - name: Backend tests
+        working-directory: api
+        run: |
+          uv sync
+          uv run pytest
+
+      # 4. Tests del front (componentes); umbral de líneas 80 en vite.config.js
+      - name: Front tests
+        working-directory: front
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm test
+
+      # 5. Backend en segundo plano: sigue vivo en los pasos siguientes
+      - name: Start backend
+        working-directory: api
+        run: uv run uvicorn app.main:app --port 8184 > api.log 2>&1 &
+
+      # 6. Playwright con chromium
+      - name: Install Playwright
+        working-directory: e2e
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install --with-deps chromium
+
+      # 7. Espera a que el API responda (sin sleeps fijos)
+      - name: Wait for the API
+        run: curl --silent --fail --retry 30 --retry-delay 2 --retry-all-errors http://localhost:8184/api/rutas
+
+      # 8. E2E (Playwright levanta el front con vite)
+      - name: E2E tests
+        working-directory: e2e
+        run: pnpm test
+
+      # 9. Si algo falla: reporte de Playwright y log del backend
+      - uses: actions/upload-artifact@v7.0.1
+        if: failure()
+        with:
+          name: reportes
+          path: |
+            e2e/playwright-report/
+            api/api.log
+          retention-days: 7

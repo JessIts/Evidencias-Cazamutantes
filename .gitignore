@@ -1,0 +1,13 @@
+cat > .gitignore <<'EOF'
+node_modules/
+.venv/
+__pycache__/
+.pytest_cache/
+.coverage
+coverage/
+htmlcov/
+test-results/
+playwright-report/
+*.log
+.reto/
+EOF
